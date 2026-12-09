@@ -4,6 +4,16 @@ An interactive Three.js tool for exploring Ackermann steering geometry. It draws
 
 Everything runs in one HTML file — no build step.
 
+![Top view: tyre tracks for all four wheels, lines to the turn centre and the swept envelope](docs/screenshots/hero-top-view.png)
+
+## Screenshots
+
+| 3D view | Ackermann scrub + rear-wheel steer |
+|---|---|
+| ![3D view of an SUV turning left](docs/screenshots/3d-view.png) | ![55 % Ackermann with counter-phase rear steer, showing ideal vs actual wheel angles](docs/screenshots/ackermann-scrub-rear-steer.png) |
+| **City bus at full lock — outer-front and inner-rear paths** | **C++ export** |
+| ![City bus full circle with swept envelope and results panel](docs/screenshots/bus-swept-envelope.png) | ![Generated ackermann_steering.hpp in the export dialog](docs/screenshots/cpp-export.png) |
+
 ## Run it
 
 Open `ackermann-steering.html` in a browser (it loads Three.js from a CDN, so you need an internet connection), or serve the folder:
@@ -33,6 +43,16 @@ then open <http://localhost:8000/ackermann-steering.html>.
 | ← / → | Steer left / right |
 | Space | Play / pause the drive animation |
 | F | Fit view |
+
+### Shareable links
+
+Any parameter can be set from the URL hash, which is handy for sharing a configuration:
+
+```
+ackermann-steering.html#preset=SUV&steer=-28&ackermann=80&view=3D
+```
+
+Keys match the parameter names in the source (`steer`, `maxSteer`, `ackermann`, `rearSteerRatio`, `wheelbase`, `trackFront`, … all lengths in mm). Extras: `gui=closed`, `hud=closed`, `export=1`.
 
 ## C++ export
 
