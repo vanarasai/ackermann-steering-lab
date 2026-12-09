@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ackermann Steering Lab</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #f7f8fa; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  canvas { display: block; }
+  #title { position: absolute; top: 12px; left: 16px; color: #1f2933; pointer-events: none; }
+  #title h1 { font-size: 17px; margin: 0 0 2px; }
+  #title p { font-size: 12px; margin: 0; color: #52606d; }
+  #hud { position: absolute; left: 16px; bottom: 16px; background: rgba(255,255,255,.94); border: 1px solid #d9dee5;
+         border-radius: 8px; padding: 10px 12px; font-size: 12px; color: #1f2933; max-width: min(430px, calc(100vw - 32px));
+         box-shadow: 0 2px 10px rgba(0,0,0,.06); }
+  #hud .kv { display: grid; grid-template-columns: auto auto; gap: 2px 14px; margin-bottom: 8px; }
+  #hud .kv span:nth-child(odd) { color: #52606d; }
+  #hud .kv span:nth-child(even) { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; }
+  #hud table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  #hud th, #hud td { padding: 2px 6px; text-align: right; border-bottom: 1px solid #eef1f4; }
+  #hud th:first-child, #hud td:first-child { text-align: left; }
+  #hud th { color: #52606d; font-weight: 500; }
+  #hud .sw { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  #hud .note { color: #7b8794; margin-top: 6px; font-size: 11px; }
+  .lbl { font-size: 11px; font-weight: 600; padding: 2px 5px; border-radius: 4px; background: rgba(255,255,255,.88);
+         border: 1px solid currentColor; white-space: nowrap; line-height: 1.25; text-align: center; }
+  .lbl small { display: block; font-weight: 400; color: #52606d; }
+  .icr { color: #4472c4; font-size: 12px; }
+  .lil-gui.root { --width: 290px; }
+  #help { position: absolute; right: 16px; bottom: 16px; font-size: 11px; color: #7b8794; text-align: right; pointer-events: none; }
+  #exportModal { position: fixed; inset: 0; background: rgba(15,23,32,.45); display: none; align-items: center; justify-content: center; z-index: 1000; padding: 16px; }
+  #exportModal.open { display: flex; }
+  #exportModal .box { background: #fff; border-radius: 10px; width: min(900px, 100%); max-height: 100%; display: flex; flex-direction: column; box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+  #exportModal header { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid #e4e7eb; }
+  #exportModal header h2 { font-size: 15px; margin: 0; flex: 1; color: #1f2933; }
+  #exportModal button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid #c3cad3; background: #fff; cursor: pointer; }
+  #exportModal button.primary { background: #2e6fd8; color: #fff; border-color: #2e6fd8; }
+  #exportModal pre { margin: 0; padding: 12px 14px; overflow: auto; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #1f2933; background: #f7f8fa; flex: 1; min-height: 200px; }
+  @media (max-width: 700px) {
+    #hud { font-size: 11px; bottom: 8px; left: 8px; max-height: 38vh; overflow: auto; }
+    #help { display: none; }
+    .lil-gui.root { --width: 240px; max-height: 50vh; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="title"><h1>Ackermann Steering Lab</h1><p>Wheel paths, turn centre and swept envelope for all four wheels</p></div>
+<div id="hud"></div>
+<div id="exportModal"><div class="box">
+  <header><h2>ackermann_steering.hpp</h2>
+    <button id="copyCpp">Copy</button><button id="dlCpp" class="primary">Download .hpp</button><button id="closeCpp">Close</button></header>
+  <pre id="cppOut"></pre>
+</div></div>
+<div id="help">Top view: drag to pan, scroll to zoom · 3D: orbit with mouse<br>← / → steer · Space play/pause · F fit view</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+
+// ---------- helpers ----------
+const D2R = Math.PI / 180, R2D = 180 / Math.PI;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+// 2D vehicle frame: x = lateral (right +), y = forward. three.js: (x, height, -y)
+const W = (x, y, h = 0) => new THREE.Vector3(x, h, -y);
+const WHEEL_COLORS = { FL: '#e4572e', FR: '#2e86ab', RL: '#3d9a3f', RR: '#9c27b0' };
+
+// ---------- parameters ----------
+// All lengths in the UI are millimetres; they are converted to metres for rendering.
+const PRESETS = {
+  'Sedan':        { wheelbase: 2850, trackFront: 1580, trackRear: 1600, overhangFront: 950, overhangRear: 1050, bodyWidth: 1850, bodyHeight: 1450, wheelDiameter: 680,  wheelWidth: 225, maxSteer: 38, steerRatio: 15, pathLength: 14000, gridSize: 1000 },
+  'Compact hatch':{ wheelbase: 2500, trackFront: 1470, trackRear: 1450, overhangFront: 750, overhangRear: 650,  bodyWidth: 1730, bodyHeight: 1450, wheelDiameter: 600,  wheelWidth: 195, maxSteer: 38, steerRatio: 14, pathLength: 12000, gridSize: 1000 },
+  'SUV':          { wheelbase: 2950, trackFront: 1660, trackRear: 1670, overhangFront: 950, overhangRear: 1050, bodyWidth: 1950, bodyHeight: 1750, wheelDiameter: 780,  wheelWidth: 260, maxSteer: 36, steerRatio: 16, pathLength: 15000, gridSize: 1000 },
+  'City bus':     { wheelbase: 6000, trackFront: 2100, trackRear: 1850, overhangFront: 2700, overhangRear: 3300, bodyWidth: 2550, bodyHeight: 3100, wheelDiameter: 1050, wheelWidth: 300, maxSteer: 50, steerRatio: 20, pathLength: 25000, gridSize: 1000 },
+  'Small robot':  { wheelbase: 500,  trackFront: 480,  trackRear: 480,  overhangFront: 50,  overhangRear: 50,   bodyWidth: 420,  bodyHeight: 120,  wheelDiameter: 160,  wheelWidth: 50,  maxSteer: 35, steerRatio: 1,  pathLength: 3000,  gridSize: 100 },
+};
+const LEN_KEYS = ['wheelbase', 'trackFront', 'trackRear', 'overhangFront', 'overhangRear', 'bodyWidth', 'bodyHeight', 'wheelDiameter', 'wheelWidth', 'pathLength', 'groundOffset'];
+const metric = p => { const m = { ...p }; LEN_KEYS.forEach(k => m[k] = p[k] / 1000); return m; };
+
+const P = {
+  preset: 'Sedan',
+  steer: 25, maxSteer: 38, ackermann: 100, rearSteerRatio: 0, steerRatio: 15,
+  ...PRESETS['Sedan'],
+  fullCircle: false, showBackward: false,
+  wheelSelect: 'By turn side',
+  showFL: true, showFR: true, showRL: true, showRR: true,
+  showOuterFront: true, showInnerFront: true, showOuterRear: true, showInnerRear: true,
+  showTracks: true, showCentreLines: true, showRadiusLines: true, showAxisLines: true,
+  showBodyTrace: true, showEnvelope: true, showBody: true, showLabels: true, showGrid: true,
+  groundOffset: 20,
+  view: 'Top (2D)', autoFit: false,
+  playing: false, speed: 3000,
+};
+let PM = metric(P);
+
+// ---------- kinematics ----------
+function solve(p, steerDeg = p.steer) {
+  const L = p.wheelbase;
+  const d = clamp(steerDeg, -p.maxSteer, p.maxSteer) * D2R;  // bicycle front angle (+ = right)
+  const dr = -p.rearSteerRatio * d;                            // bicycle rear angle (+ratio = counter-phase)
+  const tf = Math.tan(d), tr = Math.tan(dr);
+  const denom = tf - tr;
+  const straight = Math.abs(denom) < 1e-6;
+  let Xc = Infinity, yc = 0;
+  if (!straight) { Xc = L / denom; yc = -Xc * tr; }
+  const A = p.ackermann / 100;
+  const defs = [
+    ['FL', -p.trackFront / 2, L, d],
+    ['FR',  p.trackFront / 2, L, d],
+    ['RL', -p.trackRear / 2, 0, dr],
+    ['RR',  p.trackRear / 2, 0, dr],
+  ];
+  const wheels = defs.map(([name, x, y, par]) => {
+    const ideal = straight ? par : Math.atan((y - yc) / (Xc - x));
+    const angle = par + A * (ideal - par);
+    const ax = Math.cos(angle), ay = -Math.sin(angle);             // axle direction (points right at 0°)
+    const hw = p.wheelWidth / 2;
+    const edges = [[x - ax * hw, y - ay * hw], [x + ax * hw, y + ay * hw]];
+    const radius = straight ? Infinity : Math.hypot(x - Xc, y - yc);
+    const edgeR = straight ? [Infinity, Infinity] : edges.map(e => Math.hypot(e[0] - Xc, e[1] - yc));
+    return { name, x, y, angle, ideal, par, ax, ay, edges, radius, edgeR };
+  });
+  // inner / outer role of each wheel for the current turn direction
+  const rightTurn = straight ? true : Xc > 0;
+  wheels.forEach(w => {
+    const inner = rightTurn ? w.x > 0 : w.x < 0;
+    w.role = (inner ? 'Inner' : 'Outer') + (w.y > 0 ? 'Front' : 'Rear');
+  });
+  const B = p.bodyWidth, yMin = -p.overhangRear, yMax = L + p.overhangFront;
+  const corners = [[-B / 2, yMax], [B / 2, yMax], [-B / 2, yMin], [B / 2, yMin]];
+  const res = { straight, Xc, yc, d, dr, wheels, corners, L };
+  if (straight) {
+    const h = Math.abs(d) > 1e-9 ? d : 0;
+    res.dir = [Math.sin(h), Math.cos(h)];
+    res.Rref = Infinity;
+  } else {
+    res.omegaSign = -Math.sign(Xc);
+    res.Rref = Math.hypot(Xc, yc);                                   // radius of rear-axle centre
+    const cR = corners.map(c => Math.hypot(c[0] - Xc, c[1] - yc));
+    res.maxCorner = Math.max(...cR);
+    res.outerCorner = corners[cR.indexOf(res.maxCorner)];
+    const q = [clamp(Xc, -B / 2, B / 2), clamp(yc, yMin, yMax)];
+    res.innerPoint = q;
+    res.minBody = Math.hypot(Xc - q[0], yc - q[1]);
+    res.kerb = 2 * Math.max(...wheels.flatMap(w => w.edgeR));
+    res.wall = 2 * res.maxCorner;
+    res.offTrack = Math.hypot(Xc, L - yc) - Math.hypot(Xc, yc);
+  }
+  return res;
+}
+
+function movePoint(sol, px, py, s) {
+  if (sol.straight) return [px + sol.dir[0] * s, py + sol.dir[1] * s];
+  const a = sol.omegaSign * s / sol.Rref;
+  const dx = px - sol.Xc, dy = py - sol.yc, c = Math.cos(a), sn = Math.sin(a);
+  return [sol.Xc + dx * c - dy * sn, sol.yc + dx * sn + dy * c];
+}
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.prepend(renderer.domElement);
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.setSize(innerWidth, innerHeight);
+Object.assign(labelRenderer.domElement.style, { position: 'absolute', top: '0', left: '0', pointerEvents: 'none' });
+document.body.appendChild(labelRenderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#f7f8fa');
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa5b1, 1.4));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6);
+sun.position.set(6, 12, 4);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20 });
+scene.add(sun);
+
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+scene.add(ground);
+let grid = null;
+function updateGround() {
+  const y = -PM.groundOffset;
+  ground.position.y = y;
+  const step = P.gridSize / 1000;
+  if (!grid || grid.userData.step !== step) {
+    if (grid) { scene.remove(grid); grid.geometry.dispose(); grid.material.dispose(); }
+    const div = Math.round(Math.min(400, step * 400) / step);
+    grid = new THREE.GridHelper(step * div, div, '#d5dbe2', '#e8ecf0');
+    grid.userData.step = step;
+    scene.add(grid);
+  }
+  grid.position.y = y + 0.0005;
+  grid.visible = P.showGrid;
+}
+
+// cameras
+const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -500, 1000);
+ortho.up.set(0, 0, -1);
+const orthoState = { cx: 3, cz: -1.5, halfH: 8 };
+function updateOrtho() {
+  const a = innerWidth / innerHeight;
+  Object.assign(ortho, { left: -orthoState.halfH * a, right: orthoState.halfH * a, top: orthoState.halfH, bottom: -orthoState.halfH });
+  ortho.position.set(orthoState.cx, 200, orthoState.cz);
+  ortho.lookAt(orthoState.cx, 0, orthoState.cz);
+  ortho.updateProjectionMatrix();
+}
+const persp = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.02, 3000);
+persp.position.set(-7, 9, 6);
+const orbit = new OrbitControls(persp, renderer.domElement);
+orbit.enableDamping = true;
+orbit.maxPolarAngle = Math.PI / 2 - 0.02;
+let camera = ortho;
+
+// custom pan / zoom for the top view
+let drag = null;
+renderer.domElement.addEventListener('pointerdown', e => { if (camera === ortho) { drag = { x: e.clientX, y: e.clientY }; renderer.domElement.setPointerCapture(e.pointerId); } });
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!drag || camera !== ortho) return;
+  const s = 2 * orthoState.halfH / innerHeight;
+  orthoState.cx -= (e.clientX - drag.x) * s;
+  orthoState.cz -= (e.clientY - drag.y) * s;
+  drag = { x: e.clientX, y: e.clientY };
+  updateOrtho();
+});
+renderer.domElement.addEventListener('pointerup', () => drag = null);
+renderer.domElement.addEventListener('wheel', e => {
+  if (camera !== ortho) return;
+  e.preventDefault();
+  const a = innerWidth / innerHeight;
+  const nx = e.clientX / innerWidth * 2 - 1, ny = -(e.clientY / innerHeight) * 2 + 1;
+  const wx = orthoState.cx + nx * orthoState.halfH * a, wz = orthoState.cz - ny * orthoState.halfH;
+  orthoState.halfH = clamp(orthoState.halfH * Math.exp(e.deltaY * 0.0012), 0.2, 500);
+  orthoState.cx = wx - nx * orthoState.halfH * a;
+  orthoState.cz = wz + ny * orthoState.halfH;
+  updateOrtho();
+}, { passive: false });
+
+// ---------- scene content ----------
+const guides = new THREE.Group(); scene.add(guides);
+const carGroup = new THREE.Group(); scene.add(carGroup);
+let labels = [];
+let wheelSpins = [];
+let sol = null, fitPts = [], sMax = 10, animS = 0;
+
+function disposeGroup(g) {
+  g.traverse(o => { o.geometry?.dispose(); if (o.material) [].concat(o.material).forEach(m => m.dispose()); });
+  g.clear();
+}
+function clearLabels() { labels.forEach(l => l.parent?.remove(l)); labels = []; }
+
+function makeLine(pts, color, h, { dashed = false, dash = 0.2, opacity = 1 } = {}) {
+  const geo = new THREE.BufferGeometry().setFromPoints(pts.map(p => W(p[0], p[1], h)));
+  const mat = dashed
+    ? new THREE.LineDashedMaterial({ color, dashSize: dash, gapSize: dash * 0.7, transparent: opacity < 1, opacity })
+    : new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity });
+  const l = new THREE.Line(geo, mat);
+  if (dashed) l.computeLineDistances();
+  return l;
+}
+function makeRibbon(a, b, color, h, opacity) {
+  const pos = new Float32Array(a.length * 6);
+  a.forEach((p, i) => pos.set([a[i][0], h, -a[i][1], b[i][0], h, -b[i][1]], i * 6));
+  const idx = [];
+  for (let i = 0; i < a.length - 1; i++) { const k = 2 * i; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }));
+}
+function addLabel(html, cls, x, y, h, color) {
+  const div = document.createElement('div');
+  div.className = cls; div.innerHTML = html;
+  if (color) div.style.color = color;
+  const o = new CSS2DObject(div);
+  o.position.copy(W(x, y, h));
+  scene.add(o); labels.push(o);
+  return o;
+}
+
+function buildCar(p, s) {
+  disposeGroup(carGroup); wheelSpins = [];
+  const r = p.wheelDiameter / 2, L = p.wheelbase;
+  const S = Math.max(L, p.trackFront);
+  const beam = clamp(S * 0.045, 0.02, 0.18);
+  const frameMat = new THREE.MeshStandardMaterial({ color: '#ed7d31', roughness: 0.55, metalness: 0.1 });
+  const box = (sx, sy, sl, x, y, h) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sl), frameMat);
+    m.position.copy(W(x, y, h)); m.castShadow = true; carGroup.add(m);
+  };
+  // H-frame like the reference sketch
+  box(Math.max(0.01, p.trackFront - p.wheelWidth), beam, beam * 1.6, 0, L, r);
+  box(Math.max(0.01, p.trackRear - p.wheelWidth), beam, beam * 1.6, 0, 0, r);
+  box(beam * 1.6, beam, L, 0, L / 2, r);
+
+  if (p.showBody) {
+    const len = L + p.overhangFront + p.overhangRear;
+    const geo = new THREE.BoxGeometry(p.bodyWidth, p.bodyHeight, len);
+    const body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: '#8fa9c9', transparent: true, opacity: 0.16, depthWrite: false }));
+    const cy = (L + p.overhangFront - p.overhangRear) / 2;
+    body.position.copy(W(0, cy, r * 0.35 + p.bodyHeight / 2));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color: '#5b7aa6' }));
+    edges.position.copy(body.position);
+    carGroup.add(body, edges);
+    // forward arrow
+    const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), W(0, L + p.overhangFront * 0.2, r * 0.35 + p.bodyHeight + 0.01), Math.max(0.15, L * 0.18), '#5b7aa6', L * 0.06, L * 0.04);
+    carGroup.add(arrow);
+  }
+
+  const tireMat = new THREE.MeshStandardMaterial({ color: '#1b1b1b', roughness: 0.9 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: '#b8c0c8', metalness: 0.6, roughness: 0.35 });
+  for (const w of s.wheels) {
+    const steer = new THREE.Group();
+    steer.position.copy(W(w.x, w.y, r));
+    steer.rotation.y = -w.angle;
+    const spin = new THREE.Group();
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(r, r, p.wheelWidth, 36), tireMat);
+    tire.rotation.z = Math.PI / 2; tire.castShadow = true;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.62, r * 0.62, p.wheelWidth * 1.02, 24), rimMat);
+    rim.rotation.z = Math.PI / 2;
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(p.wheelWidth * 1.05, r * 1.1, r * 0.12), new THREE.MeshStandardMaterial({ color: WHEEL_COLORS[w.name] }));
+    spin.add(tire, rim, spoke);
+    steer.add(spin);
+    carGroup.add(steer);
+    wheelSpins.push({ spin, w });
+  }
+}
+
+function buildGuides(p, s) {
+  disposeGroup(guides); clearLabels(); fitPts = [];
+  const S = Math.max(p.wheelbase, p.trackFront, p.trackRear);
+  const dash = S * 0.05;
+  const r = p.wheelDiameter / 2;
+
+  sMax = s.straight ? p.pathLength : (p.fullCircle ? 2 * Math.PI * s.Rref : p.pathLength);
+  const s0 = p.showBackward ? -sMax * (p.fullCircle ? 0 : 0.5) : 0;
+  const nSeg = s.straight ? 2 : clamp(Math.ceil(Math.abs(sMax - s0) / s.Rref * 60), 24, 720);
+  const trace = (px, py) => { const pts = []; for (let i = 0; i <= nSeg; i++) pts.push(movePoint(s, px, py, s0 + (sMax - s0) * i / nSeg)); return pts; };
+
+  s.corners.forEach(c => fitPts.push(c));
+  const farICR = !s.straight && s.Rref > 60 * S;
+
+  // swept envelope (steady-state, rigid body)
+  if (p.showEnvelope && !s.straight) {
+    const outer = trace(...s.outerCorner), inner = trace(...s.innerPoint);
+    guides.add(makeRibbon(outer, inner, '#9aa5b1', 0.001, 0.13));
+  } else if (p.showEnvelope && s.straight) {
+    const B = p.bodyWidth;
+    guides.add(makeRibbon(trace(-B / 2, -p.overhangRear), trace(B / 2, -p.overhangRear), '#9aa5b1', 0.001, 0.13));
+  }
+  if (p.showBodyTrace) {
+    s.corners.forEach(c => {
+      const pts = trace(...c); fitPts.push(...pts);
+      const isOuter = s.outerCorner && c === s.outerCorner;
+      guides.add(makeLine(pts, isOuter ? '#3e4c59' : '#9aa5b1', 0.004, { dashed: !isOuter, dash }));
+    });
+  }
+
+  for (const w of s.wheels) {
+    const col = WHEEL_COLORS[w.name];
+    const on = p.wheelSelect === 'By wheel' ? p['show' + w.name] : p['show' + w.role];
+    if (on && p.showTracks) {
+      const a = trace(...w.edges[0]), b = trace(...w.edges[1]);
+      guides.add(makeRibbon(a, b, col, 0.006, 0.45));
+      guides.add(makeLine(a, col, 0.007, { opacity: 0.9 }), makeLine(b, col, 0.007, { opacity: 0.9 }));
+    }
+    const centre = trace(w.x, w.y); fitPts.push(...centre);
+    if (on && p.showCentreLines) guides.add(makeLine(centre, col, 0.008, { dashed: true, dash: dash * 0.6 }));
+
+    if (on && !s.straight && !farICR) {
+      if (p.showRadiusLines) guides.add(makeLine([[w.x, w.y], [s.Xc, s.yc]], '#8faadc', 0.012, { dashed: true, dash }));
+      if (p.showAxisLines) {
+        const toC = (s.Xc - w.x) * w.ax + (s.yc - w.y) * w.ay;
+        const len = Math.sign(toC) * w.radius * 1.04;
+        guides.add(makeLine([[w.x, w.y], [w.x + w.ax * len, w.y + w.ay * len]], col, 0.014, { opacity: 0.85 }));
+      }
+    }
+    if (p.showLabels) {
+      const off = Math.sign(w.x) * (p.wheelDiameter * 0.25 + p.wheelWidth + S * 0.03);
+      const role = s.straight ? '' : w.role.replace(/(Inner|Outer)(Front|Rear)/, (m, a, b) => `${a.toLowerCase()} ${b.toLowerCase()}`);
+      const extra = Math.abs(p.ackermann - 100) > 0.01 && !s.straight ? ` · ideal ${(w.ideal * R2D).toFixed(1)}°` : '';
+      const ang = w.angle * R2D, side = Math.abs(ang) < 0.05 ? '' : ang < 0 ? ' L' : ' R';
+      const lbl = addLabel(`${w.name} ${Math.abs(ang).toFixed(1)}°${side}<small>${role}${extra}</small>`, 'lbl', w.x + off, w.y, r * 2.2, col);
+      lbl.center.set(w.x < 0 ? 1 : 0, 0.5);   // grow outward so the label never covers the wheel
+    }
+  }
+
+  if (!s.straight && !farICR) {
+    fitPts.push([s.Xc, s.yc]);
+    const m = new THREE.Mesh(new THREE.CircleGeometry(S * 0.045, 32), new THREE.MeshBasicMaterial({ color: '#4472c4' }));
+    m.rotation.x = -Math.PI / 2; m.position.copy(W(s.Xc, s.yc, 0.02));
+    guides.add(m);
+    // centreline of vehicle extended to the turn centre (axis through ICR)
+    guides.add(makeLine([[0, s.yc], [s.Xc, s.yc]], '#c5d3ea', 0.003, { dashed: true, dash: dash * 0.5 }));
+    if (p.showLabels) addLabel(`Turn Centre<small>R = ${(s.Rref * 1000).toFixed(0)} mm</small>`, 'lbl icr', s.Xc, s.yc - S * 0.12, 0.05);
+  }
+}
+
+// ---------- HUD ----------
+const hud = document.getElementById('hud');
+function fmt(v) { return Number.isFinite(v) ? Math.round(v * 1000).toLocaleString('en') + ' mm' : '∞'; }
+function updateHud(p, s) {
+  const lock = solve(p, p.maxSteer);
+  const swa = s.d * R2D * p.steerRatio;
+  const fl = s.wheels[0], fr = s.wheels[1];
+  const inner = Math.abs(fl.angle) > Math.abs(fr.angle) ? fl : fr, outer = inner === fl ? fr : fl;
+  const rows = s.wheels.map(w => `<tr><td><span class="sw" style="background:${WHEEL_COLORS[w.name]}"></span>${w.name}</td>
+    <td>${(w.angle * R2D).toFixed(2)}°</td><td>${(w.ideal * R2D).toFixed(2)}°</td>
+    <td>${((w.angle - w.ideal) * R2D).toFixed(2)}°</td><td>${fmt(w.radius)}</td></tr>`).join('');
+  const open = hud.querySelector('details')?.open ?? true;
+  hud.innerHTML = `<details ${open ? 'open' : ''}><summary style="cursor:pointer;font-weight:600;margin-bottom:6px">Results · R = ${fmt(s.Rref)}</summary>
+    <div class="kv">
+      <span>Turning radius (rear-axle centre)</span><span>${fmt(s.Rref)}</span>
+      <span>Turn centre (x, y from rear axle)</span><span>${s.straight ? '—' : `${Math.round(s.Xc * 1000)}, ${Math.round(s.yc * 1000)} mm`}</span>
+      <span>Steering-wheel angle</span><span>${swa.toFixed(0)}°</span>
+      <span>Front inner / outer</span><span>${(Math.abs(inner.angle) * R2D).toFixed(1)}° / ${(Math.abs(outer.angle) * R2D).toFixed(1)}°</span>
+      <span>Kerb-to-kerb Ø (tyres)</span><span>${fmt(s.kerb)}</span>
+      <span>Wall-to-wall Ø (body)</span><span>${fmt(s.wall)}</span>
+      <span>Swept path width</span><span>${s.straight ? fmt(p.bodyWidth) : fmt(s.maxCorner - s.minBody)}</span>
+      <span>Low-speed off-tracking</span><span>${s.straight ? '0 mm' : fmt(s.offTrack)}</span>
+      <span>Min kerb-to-kerb Ø @ ${p.maxSteer}° lock</span><span>${fmt(lock.kerb)}</span>
+    </div>
+    <table><tr><th>Wheel</th><th>Steer</th><th>Ideal</th><th>Error</th><th>Path R</th></tr>${rows}</table>
+    <div class="note">Paths assume a rigid body turning about the kinematic (bicycle-model) turn centre at low speed, no tyre slip. "Error" is the scrub angle when Ackermann ≠ 100 %. Angles: − = left, + = right.</div></details>`;
+}
+
+// ---------- animation / placement ----------
+function placeCar(s) {
+  if (!sol) return;
+  if (sol.straight) {
+    carGroup.position.copy(W(sol.dir[0] * s, sol.dir[1] * s));
+    carGroup.rotation.y = 0;
+  } else {
+    const [ox, oy] = movePoint(sol, 0, 0, s);
+    carGroup.position.copy(W(ox, oy));
+    carGroup.rotation.y = sol.omegaSign * s / sol.Rref;
+  }
+  const r = PM.wheelDiameter / 2;
+  for (const { spin, w } of wheelSpins) {
+    const dist = sol.straight ? s : s * w.radius / sol.Rref;
+    spin.rotation.x = -dist / r;
+  }
+}
+
+function fitView() {
+  if (!fitPts.length) return;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const [x, y] of fitPts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  // keep the drawing clear of the parameter panel on the right
+  const pw = (typeof gui !== 'undefined' && gui.domElement.offsetWidth < innerWidth * 0.6) ? gui.domElement.offsetWidth + 16 : 0;
+  const usableW = innerWidth - pw;
+  const a = usableW / innerHeight;
+  const half = Math.max((y1 - y0) / 2, (x1 - x0) / 2 / a) * 1.18 + 0.02;
+  const shift = (pw / 2) * (2 * half / innerHeight);
+  orthoState.cx = cx + shift; orthoState.cz = -cy; orthoState.halfH = half;
+  updateOrtho();
+  const dist = half * 2.2;
+  orbit.target.copy(W(cx, cy));
+  persp.position.copy(W(cx - dist * 0.5, cy - dist * 0.8, dist * 0.9));
+  orbit.update();
+}
+
+function rebuild() {
+  P.steer = clamp(P.steer, -P.maxSteer, P.maxSteer);
+  PM = metric(P);
+  sol = solve(PM);
+  buildCar(PM, sol);
+  buildGuides(PM, sol);
+  updateHud(PM, sol);
+  updateGround();
+  animS = clamp(animS, Math.min(0, -sMax), sMax);
+  placeCar(animS);
+  if (P.autoFit) fitView();
+}
+
+// ---------- C++ export ----------
+function generateCpp() {
+  const p = P, f = (v, d = 3) => Number(v).toFixed(d);
+  const max = p.maxSteer;
+  const angles = [];
+  for (let a = -Math.floor(max); a <= Math.floor(max); a++) angles.push(a);
+  const rows = angles.map(a => {
+    const s = solve(PM, a);
+    return `    {${f(a, 1)}f, ${s.wheels.map(w => f(w.angle * R2D) + 'f').join(', ')}},`;
+  }).join('\n');
+  const cur = solve(PM);
+  const chk = cur.wheels.map(w => `${w.name}=${f(w.angle * R2D)}°`).join(', ');
+  return `// =====================================================================
+//  ackermann_steering.hpp  -  generated by Ackermann Steering Lab
+//  Generated: ${new Date().toISOString()}   (base preset: ${p.preset})
+//
+//  Units: millimetres and degrees.  Steer sign: + = right, - = left.
+//  Vehicle frame: x = lateral (+ right), y = forward, origin = rear-axle centre.
+//  Model: low-speed rigid-body kinematics about one turn centre, no tyre slip.
+//
+//  Check value - at steer ${f(cur.d * R2D, 2)}° the page showed:
+//    ${chk}
+//    turn radius (rear-axle centre) = ${Number.isFinite(cur.Rref) ? f(cur.Rref * 1000, 1) + ' mm' : 'straight'}
+//
+//  Header-only, C++11. Build the demo with:  g++ -std=c++11 -DACKERMANN_EXAMPLE_MAIN -x c++ ackermann_steering.hpp
+// =====================================================================
+#pragma once
+#include <cmath>
+
+namespace ackermann {
+
+struct VehicleParams {
+  double wheelbase_mm;
+  double track_front_mm;
+  double track_rear_mm;
+  double overhang_front_mm;
+  double overhang_rear_mm;
+  double body_width_mm;
+  double wheel_diameter_mm;
+  double tyre_width_mm;
+  double max_steer_deg;     // steer lock of the centre (bicycle-model) angle
+  double ackermann_pct;     // 100 = true Ackermann, 0 = parallel steer
+  double rear_steer_ratio;  // rear angle = -ratio * front angle (+ = counter-phase)
+  double steering_ratio;    // steering-wheel degrees per road-wheel degree
+};
+
+static constexpr VehicleParams kVehicle = {
+  ${f(p.wheelbase, 1)},  // wheelbase_mm
+  ${f(p.trackFront, 1)},  // track_front_mm
+  ${f(p.trackRear, 1)},  // track_rear_mm
+  ${f(p.overhangFront, 1)},  // overhang_front_mm
+  ${f(p.overhangRear, 1)},  // overhang_rear_mm
+  ${f(p.bodyWidth, 1)},  // body_width_mm
+  ${f(p.wheelDiameter, 1)},  // wheel_diameter_mm
+  ${f(p.wheelWidth, 1)},  // tyre_width_mm
+  ${f(p.maxSteer, 2)},  // max_steer_deg
+  ${f(p.ackermann, 2)},  // ackermann_pct
+  ${f(p.rearSteerRatio, 3)},  // rear_steer_ratio
+  ${f(p.steerRatio, 2)},  // steering_ratio
+};
+
+enum Wheel { FL = 0, FR = 1, RL = 2, RR = 3 };
+
+struct WheelState {
+  double x_mm, y_mm;        // wheel centre in vehicle frame
+  double angle_deg;         // steer angle to command (+ right)
+  double ideal_deg;         // true-Ackermann angle for this turn centre
+  double path_radius_mm;    // radius of the wheel-centre path (INFINITY when straight)
+  bool   inner;             // true if this is the inner wheel of the turn
+};
+
+struct SteeringState {
+  bool   straight;
+  double steer_deg;           // clamped centre steer angle
+  double rear_steer_deg;      // centre rear steer angle
+  double icr_x_mm, icr_y_mm;  // turn centre (INFINITY when straight)
+  double turn_radius_mm;      // radius of the rear-axle centre
+  double steering_wheel_deg;
+  double kerb_to_kerb_mm;     // turning-circle diameter at the outer tyre edge
+  double wall_to_wall_mm;     // turning-circle diameter at the outer body corner
+  double swept_width_mm;      // width of the swept path
+  WheelState wheel[4];        // indexed by Wheel
+};
+
+namespace detail {
+constexpr double kPi = 3.14159265358979323846;
+inline double d2r(double d) { return d * kPi / 180.0; }
+inline double r2d(double r) { return r * 180.0 / kPi; }
+inline double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+}  // namespace detail
+
+// Wheel angles and turn geometry for a centre steer angle (deg, + right).
+inline SteeringState computeSteering(double steer_deg, const VehicleParams& v = kVehicle) {
+  using namespace detail;
+  SteeringState s = {};
+  const double L  = v.wheelbase_mm;
+  const double d  = d2r(clampd(steer_deg, -v.max_steer_deg, v.max_steer_deg));
+  const double dr = -v.rear_steer_ratio * d;
+  const double denom = std::tan(d) - std::tan(dr);
+  s.straight = std::fabs(denom) < 1e-6;
+  s.steer_deg = r2d(d);
+  s.rear_steer_deg = r2d(dr);
+  s.steering_wheel_deg = s.steer_deg * v.steering_ratio;
+
+  double Xc = INFINITY, yc = 0.0;
+  if (!s.straight) { Xc = L / denom; yc = -Xc * std::tan(dr); }
+  s.icr_x_mm = Xc;
+  s.icr_y_mm = yc;
+  s.turn_radius_mm = s.straight ? INFINITY : std::hypot(Xc, yc);
+
+  const double A = v.ackermann_pct / 100.0;
+  const bool right = s.straight ? true : Xc > 0.0;
+  const double pos[4][3] = {
+    {-v.track_front_mm / 2.0, L, d}, {v.track_front_mm / 2.0, L, d},
+    {-v.track_rear_mm / 2.0, 0.0, dr}, {v.track_rear_mm / 2.0, 0.0, dr}};
+  double maxTyre = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    WheelState& w = s.wheel[i];
+    const double x = pos[i][0], y = pos[i][1], par = pos[i][2];
+    const double ideal = s.straight ? par : std::atan((y - yc) / (Xc - x));
+    const double ang = par + A * (ideal - par);
+    w.x_mm = x;
+    w.y_mm = y;
+    w.angle_deg = r2d(ang);
+    w.ideal_deg = r2d(ideal);
+    w.inner = right ? x > 0.0 : x < 0.0;
+    w.path_radius_mm = s.straight ? INFINITY : std::hypot(x - Xc, y - yc);
+    if (!s.straight) {
+      const double ax = std::cos(ang) * v.tyre_width_mm / 2.0, ay = -std::sin(ang) * v.tyre_width_mm / 2.0;
+      maxTyre = std::fmax(maxTyre, std::fmax(std::hypot(x - ax - Xc, y - ay - yc), std::hypot(x + ax - Xc, y + ay - yc)));
+    }
+  }
+  if (s.straight) {
+    s.kerb_to_kerb_mm = s.wall_to_wall_mm = INFINITY;
+    s.swept_width_mm = v.body_width_mm;
+    return s;
+  }
+  const double B = v.body_width_mm, yMin = -v.overhang_rear_mm, yMax = L + v.overhang_front_mm;
+  const double cx[4] = {-B / 2.0, B / 2.0, -B / 2.0, B / 2.0};
+  const double cy[4] = {yMax, yMax, yMin, yMin};
+  double maxCorner = 0.0;
+  for (int i = 0; i < 4; ++i) maxCorner = std::fmax(maxCorner, std::hypot(cx[i] - Xc, cy[i] - yc));
+  const double qx = clampd(Xc, -B / 2.0, B / 2.0), qy = clampd(yc, yMin, yMax);
+  s.kerb_to_kerb_mm = 2.0 * maxTyre;
+  s.wall_to_wall_mm = 2.0 * maxCorner;
+  s.swept_width_mm = maxCorner - std::hypot(Xc - qx, yc - qy);
+  return s;
+}
+
+// Inverse: centre steer angle (deg) for a wanted rear-axle-centre turn radius.
+// radius_mm > 0 turns right, < 0 turns left. Returns full lock if the radius is tighter than the vehicle can turn.
+inline double steerForRadius(double radius_mm, const VehicleParams& v = kVehicle) {
+  const double target = std::fabs(radius_mm);
+  if (target == 0.0 || computeSteering(v.max_steer_deg, v).turn_radius_mm >= target)
+    return std::copysign(v.max_steer_deg, radius_mm);
+  double lo = 0.0, hi = v.max_steer_deg;
+  for (int i = 0; i < 60; ++i) {
+    const double mid = 0.5 * (lo + hi);
+    if (computeSteering(mid, v).turn_radius_mm > target) lo = mid; else hi = mid;
+  }
+  return std::copysign(0.5 * (lo + hi), radius_mm);
+}
+
+// Pre-computed wheel angles (deg) for whole-degree steer inputs.
+// Columns: {steer, FL, FR, RL, RR}. Handy on microcontrollers without trig.
+static constexpr int kTableSize = ${angles.length};
+static constexpr float kWheelAngleTable[kTableSize][5] = {
+${rows}
+};
+
+}  // namespace ackermann
+
+#ifdef ACKERMANN_EXAMPLE_MAIN
+#include <cstdio>
+int main() {
+  const ackermann::SteeringState s = ackermann::computeSteering(${f(p.steer, 2)});
+  const char* names[4] = {"FL", "FR", "RL", "RR"};
+  std::printf("steer %.2f deg  turn radius %.1f mm  ICR (%.1f, %.1f) mm\\n", s.steer_deg, s.turn_radius_mm, s.icr_x_mm, s.icr_y_mm);
+  for (int i = 0; i < 4; ++i)
+    std::printf("  %s  angle %8.3f deg  ideal %8.3f deg  path R %9.1f mm  %s\\n", names[i], s.wheel[i].angle_deg,
+                s.wheel[i].ideal_deg, s.wheel[i].path_radius_mm, s.wheel[i].inner ? "inner" : "outer");
+  std::printf("kerb-to-kerb %.1f mm  wall-to-wall %.1f mm  swept width %.1f mm\\n", s.kerb_to_kerb_mm, s.wall_to_wall_mm, s.swept_width_mm);
+  std::printf("steer for R = 5000 mm (right): %.3f deg\\n", ackermann::steerForRadius(5000.0));
+  return 0;
+}
+#endif
+`;
+}
+
+const modal = document.getElementById('exportModal');
+const cppOut = document.getElementById('cppOut');
+function openExport() { cppOut.textContent = generateCpp(); modal.classList.add('open'); }
+document.getElementById('closeCpp').onclick = () => modal.classList.remove('open');
+modal.addEventListener('click', e => { if (e.target === modal) modal.classList.remove('open'); });
+document.getElementById('copyCpp').onclick = async e => {
+  try { await navigator.clipboard.writeText(cppOut.textContent); e.target.textContent = 'Copied ✓'; }
+  catch { const r = document.createRange(); r.selectNodeContents(cppOut); getSelection().removeAllRanges(); getSelection().addRange(r); e.target.textContent = 'Selected — press Ctrl/Cmd+C'; }
+  setTimeout(() => e.target.textContent = 'Copy', 2000);
+};
+document.getElementById('dlCpp').onclick = () => {
+  const url = URL.createObjectURL(new Blob([cppOut.textContent], { type: 'text/x-c++hdr' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: 'ackermann_steering.hpp' });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+// ---------- GUI ----------
+const gui = new GUI({ title: 'Parameters' });
+gui.add(P, 'preset', Object.keys(PRESETS)).name('Vehicle preset').onChange(v => {
+  Object.assign(P, PRESETS[v]);
+  steerCtl.min(-P.maxSteer).max(P.maxSteer);
+  gui.controllersRecursive().forEach(c => c.updateDisplay());
+  animS = 0; rebuild(); fitView();
+});
+gui.add({ exportCpp: openExport }, 'exportCpp').name('⬇ Export C++ code');
+
+const fS = gui.addFolder('Steering');
+const steerCtl = fS.add(P, 'steer', -P.maxSteer, P.maxSteer, 0.1).name('Steer δ (° −left / +right)').onChange(rebuild);
+fS.add(P, 'maxSteer', 5, 70, 0.5).name('Max steer lock (°)').onChange(v => {
+  steerCtl.min(-v).max(v); P.steer = clamp(P.steer, -v, v); steerCtl.updateDisplay(); rebuild();
+});
+fS.add(P, 'ackermann', -50, 150, 1).name('Ackermann %').onChange(rebuild);
+fS.add(P, 'rearSteerRatio', -1, 1, 0.01).name('Rear steer ratio').onChange(rebuild);
+fS.add(P, 'steerRatio', 1, 30, 0.5).name('Steering ratio (:1)').onChange(rebuild);
+
+const fV = gui.addFolder('Vehicle (mm)');
+fV.add(P, 'wheelbase', 100, 10000, 1).name('Wheelbase (mm)').onChange(rebuild);
+fV.add(P, 'trackFront', 50, 3000, 1).name('Front track (mm)').onChange(rebuild);
+fV.add(P, 'trackRear', 50, 3000, 1).name('Rear track (mm)').onChange(rebuild);
+fV.add(P, 'overhangFront', 0, 5000, 1).name('Front overhang (mm)').onChange(rebuild);
+fV.add(P, 'overhangRear', 0, 5000, 1).name('Rear overhang (mm)').onChange(rebuild);
+fV.add(P, 'bodyWidth', 50, 3500, 1).name('Body width (mm)').onChange(rebuild);
+fV.add(P, 'bodyHeight', 20, 4000, 1).name('Body height (mm)').onChange(rebuild);
+
+const fW = gui.addFolder('Wheels (mm)');
+fW.add(P, 'wheelDiameter', 20, 1600, 1).name('Wheel diameter (mm)').onChange(rebuild);
+fW.add(P, 'wheelWidth', 5, 600, 1).name('Tyre width (mm)').onChange(rebuild);
+
+const fPW = gui.addFolder('Per-wheel guidelines');
+const byWheel = [
+  fPW.add(P, 'showFL').name('🟥 Front left (FL)').onChange(rebuild),
+  fPW.add(P, 'showFR').name('🟦 Front right (FR)').onChange(rebuild),
+  fPW.add(P, 'showRL').name('🟩 Rear left (RL)').onChange(rebuild),
+  fPW.add(P, 'showRR').name('🟪 Rear right (RR)').onChange(rebuild),
+];
+const bySide = [
+  fPW.add(P, 'showOuterFront').name('Outer front').onChange(rebuild),
+  fPW.add(P, 'showInnerFront').name('Inner front').onChange(rebuild),
+  fPW.add(P, 'showOuterRear').name('Outer rear').onChange(rebuild),
+  fPW.add(P, 'showInnerRear').name('Inner rear').onChange(rebuild),
+];
+const syncWheelSelect = () => {
+  byWheel.forEach(c => c.show(P.wheelSelect === 'By wheel'));
+  bySide.forEach(c => c.show(P.wheelSelect !== 'By wheel'));
+};
+fPW.add(P, 'wheelSelect', ['By turn side', 'By wheel']).name('Select wheels').onChange(() => { syncWheelSelect(); rebuild(); });
+syncWheelSelect();
+
+const fG = gui.addFolder('Guidelines');
+fG.add(P, 'pathLength', 100, 100000, 10).name('Path length (mm)').onChange(rebuild);
+fG.add(P, 'fullCircle').name('Full circle').onChange(rebuild);
+fG.add(P, 'showBackward').name('Show reverse paths').onChange(rebuild);
+fG.add(P, 'showTracks').name('Tyre tracks').onChange(rebuild);
+fG.add(P, 'showCentreLines').name('Wheel centre paths').onChange(rebuild);
+fG.add(P, 'showRadiusLines').name('Lines to turn centre').onChange(rebuild);
+fG.add(P, 'showAxisLines').name('Wheel axle lines').onChange(rebuild);
+fG.add(P, 'showBodyTrace').name('Body corner paths').onChange(rebuild);
+fG.add(P, 'showEnvelope').name('Swept envelope').onChange(rebuild);
+fG.add(P, 'showBody').name('Show body').onChange(rebuild);
+fG.add(P, 'showLabels').name('Labels').onChange(rebuild);
+fG.add(P, 'showGrid').name('Grid').onChange(rebuild);
+fG.add(P, 'gridSize', [10, 50, 100, 250, 500, 1000]).name('Grid spacing (mm)').onChange(rebuild);
+fG.add(P, 'groundOffset', 0, 500, 1).name('Ground lowered by (mm)').onChange(rebuild);
+
+const fA = gui.addFolder('View & animation');
+fA.add(P, 'view', ['Top (2D)', '3D']).name('View').onChange(v => {
+  camera = v === '3D' ? persp : ortho; orbit.enabled = camera === persp;
+});
+fA.add(P, 'autoFit').name('Auto-fit on change');
+fA.add({ fit: fitView }, 'fit').name('Fit view (F)');
+const playCtl = fA.add(P, 'playing').name('Drive along path');
+fA.add(P, 'speed', 50, 20000, 10).name('Speed (mm/s)');
+fA.add({ reset: () => { animS = 0; placeCar(0); } }, 'reset').name('Reset position');
+orbit.enabled = false;
+
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    P.steer = clamp(P.steer + (e.key === 'ArrowRight' ? 1 : -1), -P.maxSteer, P.maxSteer);
+    steerCtl.updateDisplay(); rebuild(); e.preventDefault();
+  } else if (e.key === ' ') { P.playing = !P.playing; playCtl.updateDisplay(); e.preventDefault(); }
+  else if (e.key === 'f' || e.key === 'F') fitView();
+});
+
+addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight);
+  labelRenderer.setSize(innerWidth, innerHeight);
+  persp.aspect = innerWidth / innerHeight; persp.updateProjectionMatrix();
+  updateOrtho();
+});
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+rebuild(); fitView();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (P.playing) {
+    animS += P.speed / 1000 * dt;
+    if (animS > sMax) animS = P.showBackward && !P.fullCircle ? -sMax * 0.5 : 0;
+    placeCar(animS);
+  }
+  if (camera === persp) orbit.update();
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
