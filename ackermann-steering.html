@@ -81,7 +81,8 @@ const PRESETS = {
   'City bus':     { wheelbase: 6000, trackFront: 2100, trackRear: 1850, overhangFront: 2700, overhangRear: 3300, bodyWidth: 2550, bodyHeight: 3100, wheelDiameter: 1050, wheelWidth: 300, maxSteer: 50, steerRatio: 20, pathLength: 25000, gridSize: 1000 },
   'Small robot':  { wheelbase: 500,  trackFront: 480,  trackRear: 480,  overhangFront: 50,  overhangRear: 50,   bodyWidth: 420,  bodyHeight: 120,  wheelDiameter: 160,  wheelWidth: 50,  maxSteer: 35, steerRatio: 1,  pathLength: 3000,  gridSize: 100 },
 };
-const LEN_KEYS = ['wheelbase', 'trackFront', 'trackRear', 'overhangFront', 'overhangRear', 'bodyWidth', 'bodyHeight', 'wheelDiameter', 'wheelWidth', 'pathLength', 'groundOffset'];
+const LEN_KEYS = ['wheelbase', 'trackFront', 'trackRear', 'overhangFront', 'overhangRear', 'bodyWidth', 'bodyHeight', 'wheelDiameter', 'wheelWidth', 'pathLength', 'groundOffset',
+  'avmWidth', 'tubeMargin', 'tubeLength', 'tubeThickness', 'staticMargin', 'staticLength', 'staticThickness', 'markerLength'];
 const metric = p => { const m = { ...p }; LEN_KEYS.forEach(k => m[k] = p[k] / 1000); return m; };
 
 const P = {
@@ -97,6 +98,13 @@ const P = {
   groundOffset: 20,
   view: 'Top (2D)', autoFit: false,
   playing: false, speed: 3000,
+  // steering-wheel input
+  steerInput: 'Road wheel δ', swa: 0, swaSign: '+ = right', swaTable: '',
+  lockSwa: 540, lockInner: 38, lockOuter: 32,
+  // AVM (camera overlay) guidelines - all lengths in mm
+  avm: false, avmDir: 'Forward', avmWidth: 1850,
+  showTube: true, tubeShape: 'From wheels', tubeMargin: 100, tubeLength: 3000, tubeThickness: 80,
+  showStatic: false, staticMargin: 100, staticLength: 2000, staticMarks: '500, 1000, 2000', staticThickness: 50, markerLength: 200,
 };
 // Settings from the URL hash, e.g.  #preset=SUV&steer=-28&ackermann=80&view=3D&gui=closed&hud=closed
 const HASH = new URLSearchParams(location.hash.slice(1));
@@ -412,12 +420,183 @@ function buildGuides(p, s) {
   }
 }
 
+// ---------- steering-wheel input ----------
+function parseTable(str) {
+  const pts = String(str).split(/[,;\n]+/).map(t => t.split(':').map(Number))
+    .filter(a => a.length === 2 && a.every(Number.isFinite)).map(([a, b]) => [Math.abs(a), Math.abs(b)]);
+  if (pts.length && !pts.some(q => q[0] === 0)) pts.push([0, 0]);
+  return pts.sort((a, b) => a[0] - b[0]);
+}
+// Steering-wheel angle -> centre (bicycle-model) road-wheel angle, in this tool's sign (+ = right).
+function swaToSteer(p) {
+  const sgn = p.swaSign.startsWith('+ = left') ? -1 : 1;
+  const a = Math.abs(p.swa), t = parseTable(p.swaTable);
+  let d;
+  if (t.length < 2) d = a / p.steerRatio;
+  else {
+    let i = 1; while (i < t.length - 1 && t[i][0] < a) i++;
+    const [x0, y0] = t[i - 1], [x1, y1] = t[i];
+    d = x1 === x0 ? y1 : y0 + (y1 - y0) * (a - x0) / (x1 - x0);
+  }
+  return sgn * Math.sign(p.swa) * d;
+}
+// Find Ackermann % and the centre lock angle that reproduce measured inner / outer front-wheel angles at full lock.
+function calibrateLock() {
+  const L = P.wheelbase, T = P.trackFront, inn = Math.abs(P.lockInner) * D2R, out = Math.abs(P.lockOuter) * D2R;
+  let best = null;
+  for (let i = 1; i < 89000; i++) {
+    const d = i / 1000 * D2R, Xc = L / Math.tan(d);
+    if (Xc <= T / 2) break;
+    const ii = Math.atan(L / (Xc - T / 2)), oo = Math.atan(L / (Xc + T / 2));
+    const A = (inn - out) / (ii - oo), err = Math.abs(d + A * ((ii + oo) / 2 - d) - (inn + out) / 2);
+    if (!best || err < best.err) best = { err, d: d * R2D, A };
+  }
+  if (!best) return;
+  Object.assign(P, {
+    ackermann: +(best.A * 100).toFixed(2), maxSteer: +best.d.toFixed(3), rearSteerRatio: 0,
+    swaTable: `0:0, ${P.lockSwa}:${best.d.toFixed(3)}`, steerInput: 'Steering wheel',
+  });
+  steerCtl.min(-P.maxSteer).max(P.maxSteer);
+  gui.controllersRecursive().forEach(c => c.updateDisplay());
+  syncSteerInput(); rebuild();
+}
+
+// ---------- AVM guidelines (drawn in the vehicle frame, they move with the car) ----------
+let avmInfo = [];
+function offsetLine(pts, off) {
+  return pts.map((q, i) => {
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+    const dx = b[0] - a[0], dy = b[1] - a[1], n = Math.hypot(dx, dy) || 1;
+    return [q[0] + dy / n * off, q[1] - dx / n * off];
+  });
+}
+const thick = (pts, w, color, h, opacity = 0.92) => makeRibbon(offsetLine(pts, -w / 2), offsetLine(pts, w / 2), color, h, opacity);
+
+// Driving tube for one direction (+1 forward from the front bumper, -1 backward from the rear bumper).
+// Swept envelope: outer line = arc of the outermost (widened) body corner, inner line = arc of the body point
+// nearest the turn centre (rear-wheel cut-in). Bumper corners: arcs of the two widened bumper corners.
+// Both lines are smooth arcs about the turn centre and end on the same line across the car.
+function tubeLines(p, s, dir) {
+  const hw = p.avmWidth / 2 + p.tubeMargin;
+  const yMin = -p.overhangRear, yMax = p.wheelbase + p.overhangFront, yB = dir > 0 ? yMax : yMin;
+  const n = 72, tr = (pt, dEnd) => Array.from({ length: n + 1 }, (_, i) => movePoint(s, pt[0], pt[1], dEnd * i / n));
+  if (s.straight) {
+    const d = dir * p.tubeLength;
+    return { lines: [tr([-hw, yB], d), tr([hw, yB], d)], end: [[-hw, yB], [hw, yB]].map(c => movePoint(s, c[0], c[1], d)), rOut: Infinity, rIn: Infinity };
+  }
+  const R = c => Math.hypot(c[0] - s.Xc, c[1] - s.yc);
+  // tube ends on the bumper line at the final pose (bumper centre has travelled tubeLength)
+  const dEnd = dir * p.tubeLength * s.Rref / Math.max(1e-6, Math.hypot(s.Xc, yB - s.yc));
+  const tCar = Math.abs(dEnd) / s.Rref;                                  // rotation of the car
+  const alpha = s.omegaSign * dEnd / s.Rref;                             // signed (CCW) rotation
+  const b0 = movePoint(s, 0, yB, dEnd), nrm = [-Math.sin(alpha) * dir, Math.cos(alpha) * dir];   // final bumper line, normal = travel
+  const bumper = [[-hw, yB], [hw, yB]];
+  const cand = p.tubeShape === 'Bumper corners' ? bumper : [[-hw, yMax], [hw, yMax], [-hw, yMin], [hw, yMin]];
+  let outer = cand.reduce((a, c) => (R(c) > R(a) ? c : a));
+  let inner = p.tubeShape === 'Bumper corners' ? bumper.reduce((a, c) => (R(c) < R(a) ? c : a))
+                                               : [clamp(s.Xc, -hw, hw), clamp(s.yc, yMin, yMax)];   // swept: nearest body point
+  if (p.tubeShape === 'From wheels') {            // outer line from the front wheel, inner line from the rear wheel
+    const so = s.Xc > 0 ? -1 : 1;                 // outer side = away from the turn centre
+    outer = [so * hw, p.wheelbase]; inner = [-so * hw, 0];
+  }
+  // every edge ends exactly at its own side's bumper corner at the final pose -> tube end is always the same width
+  const lo = edgeToCorner(s, outer, [outer[0] < 0 ? -hw : hw, yB], dir, dEnd, n);
+  const li = edgeToCorner(s, inner, [inner[0] < 0 ? -hw : hw, yB], dir, dEnd, n);
+  const ends = [lo.at(-1), li.at(-1)].sort((u, v) => u[0] - v[0]);
+  return { lines: [lo, li], end: ends, rOut: R(outer), rIn: R(inner) };
+}
+
+// Smooth edge from body point p to the final position of bumper corner c: polar about the turn centre, angle advances
+// uniformly while the radius eases (smoothstep) from |p| to |corner| - tangent to p's path at the start, to the corner's
+// path at the end. For p = corner it is exactly the corner's arc.
+function edgeToCorner(s, p, c, dir, dEnd, n) {
+  const e = movePoint(s, c[0], c[1], dEnd);
+  const r0 = Math.hypot(p[0] - s.Xc, p[1] - s.yc), r1 = Math.hypot(e[0] - s.Xc, e[1] - s.yc);
+  const phi0 = Math.atan2(p[1] - s.yc, p[0] - s.Xc), w = s.omegaSign * dir;
+  let sweep = (Math.atan2(e[1] - s.yc, e[0] - s.Xc) - phi0) * w;
+  while (sweep < 0) sweep += 2 * Math.PI;
+  while (sweep >= 2 * Math.PI) sweep -= 2 * Math.PI;
+  const pts = Array.from({ length: n + 1 }, (_, i) => {
+    const u = i / n, k = u * u * (3 - 2 * u), a = phi0 + w * sweep * u, r = r0 + (r1 - r0) * k;
+    return [s.Xc + r * Math.cos(a), s.yc + r * Math.sin(a)];
+  });
+  pts[n] = e;
+  return pts;
+}
+
+// Smooth arc of body point p about the turn centre in the travel direction.
+// Points on the bumper rotate exactly as the car does (tFixed). Points behind the bumper continue until they reach the
+// final bumper line (b0, normal nrm), or stop where the arc turns away from it, or after maxArc of travel on their own path.
+function arcToLine(s, p, dir, tFixed, b0, nrm, n, maxArc, tMax = -1) {
+  const r = Math.hypot(p[0] - s.Xc, p[1] - s.yc), phi0 = Math.atan2(p[1] - s.yc, p[0] - s.Xc), w = s.omegaSign * dir;
+  let tEnd = Math.PI;
+  if (tFixed !== null) tEnd = tFixed;
+  else {
+    const f = t => { const a = phi0 + w * t; return (s.Xc + r * Math.cos(a) - b0[0]) * nrm[0] + (s.yc + r * Math.sin(a) - b0[1]) * nrm[1]; };
+    const df = t => { const a = phi0 + w * t; return w * r * (-Math.sin(a) * nrm[0] + Math.cos(a) * nrm[1]); };
+    const step = Math.PI / 720, d0s = Math.sign(df(0));
+    let prev = f(0);
+    for (let t = step; t <= 2 * Math.PI; t += step) {
+      const v = f(t);
+      if (v === 0 || Math.sign(v) !== Math.sign(prev)) { tEnd = t - step + step * prev / (prev - v); break; }   // reached the final bumper line
+      const d = df(t);
+      if (d0s !== 0 && Math.sign(d) !== d0s) { const dp = df(t - step); tEnd = t - step + step * dp / (dp - d); break; }   // turns away
+      prev = v;
+    }
+    if (maxArc > 0 && r > 1e-9) tEnd = Math.min(tEnd, maxArc / r);
+    if (tMax >= 0) tEnd = Math.min(tEnd, tMax);
+  }
+  return Array.from({ length: n + 1 }, (_, i) => { const a = phi0 + w * tEnd * i / n; return [s.Xc + r * Math.cos(a), s.yc + r * Math.sin(a)]; });
+}
+
+function staticLines(p, dir, grp, h) {
+  const hw = p.avmWidth / 2 + p.staticMargin, yB = dir > 0 ? p.wheelbase + p.overhangFront : -p.overhangRear;
+  const cols = ['#e53935', '#f9a825', '#43a047'];
+  const marks = String(p.staticMarks).split(/[\s,;]+/).map(Number).filter(v => v > 0).map(v => v / 1000)
+    .filter(v => v <= p.staticLength + 1e-9).sort((a, b) => a - b);
+  const ends = marks.at(-1) >= p.staticLength - 1e-9 ? marks : [...marks, p.staticLength];
+  let prev = 0;
+  ends.forEach((m, i) => {
+    for (const x of [-hw, hw]) grp.add(thick([[x, yB + dir * prev], [x, yB + dir * m]], p.staticThickness, cols[Math.min(i, 2)], h));
+    prev = m;
+  });
+  marks.forEach((m, i) => {
+    const y = yB + dir * m, col = cols[Math.min(i, 2)];
+    grp.add(makeLine([[-hw, y], [hw, y]], col, h, { opacity: 0.8 }));
+    for (const x of [-hw, hw]) grp.add(thick([[x, y], [x - Math.sign(x) * p.markerLength, y]], p.staticThickness, col, h));
+    fitPts.push([hw, y], [-hw, y]);
+  });
+}
+
+function buildAvm(p, s) {
+  avmInfo = [];
+  if (!p.avm) return;
+  const grp = new THREE.Group(), h = 0.012;
+  const dirs = p.avmDir === 'Both' ? [1, -1] : p.avmDir === 'Backward' ? [-1] : [1];
+  for (const dir of dirs) {
+    const yB = dir > 0 ? p.wheelbase + p.overhangFront : -p.overhangRear;
+    const ext = Math.max(p.avmWidth / 2 + p.tubeMargin, p.avmWidth / 2 + p.staticMargin) + 0.25;
+    grp.add(makeLine([[-ext, yB], [ext, yB]], '#e8731a', h, { dashed: true, dash: 0.08 }));
+    if (p.showTube) {
+      const t = tubeLines(p, s, dir);
+      t.lines.forEach(l => { grp.add(thick(l, p.tubeThickness, '#1565c0', h + 0.001)); fitPts.push(...l); });
+      grp.add(makeLine(t.end, '#1565c0', h, { dashed: true, dash: 0.06, opacity: 0.6 }));   // final bumper position
+      avmInfo.push({ dir: dir > 0 ? 'fwd' : 'back', rOut: t.rOut, rIn: t.rIn });
+    }
+    if (p.showStatic) staticLines(p, dir, grp, h + 0.002);
+  }
+  carGroup.add(grp);
+}
+
 // ---------- HUD ----------
 const hud = document.getElementById('hud');
 function fmt(v) { return Number.isFinite(v) ? Math.round(v * 1000).toLocaleString('en') + ' mm' : '∞'; }
 function updateHud(p, s) {
   const lock = solve(p, p.maxSteer);
-  const swa = s.d * R2D * p.steerRatio;
+  const swaMode = p.steerInput === 'Steering wheel';
+  const swa = swaMode ? p.swa : s.d * R2D * p.steerRatio;
+  const swaNote = swaMode ? ` (${p.swaSign.startsWith('+ = left') ? '+ left' : '+ right'})` : '';
+  const avmRows = avmInfo.map(t => `<span>AVM tube ${t.dir} R outer / inner</span><span>${fmt(t.rOut)} / ${fmt(t.rIn)}</span>`).join('');
   const fl = s.wheels[0], fr = s.wheels[1];
   const inner = Math.abs(fl.angle) > Math.abs(fr.angle) ? fl : fr, outer = inner === fl ? fr : fl;
   const rows = s.wheels.map(w => `<tr><td><span class="sw" style="background:${WHEEL_COLORS[w.name]}"></span>${w.name}</td>
@@ -428,7 +607,7 @@ function updateHud(p, s) {
     <div class="kv">
       <span>Turning radius (rear-axle centre)</span><span>${fmt(s.Rref)}</span>
       <span>Turn centre (x, y from rear axle)</span><span>${s.straight ? '—' : `${Math.round(s.Xc * 1000)}, ${Math.round(s.yc * 1000)} mm`}</span>
-      <span>Steering-wheel angle</span><span>${swa.toFixed(0)}°</span>
+      <span>Steering-wheel angle${swaNote}</span><span>${swaMode ? swa.toFixed(1) : swa.toFixed(0)}° → δ ${(s.d * R2D).toFixed(2)}°</span>${avmRows}
       <span>Front inner / outer</span><span>${(Math.abs(inner.angle) * R2D).toFixed(1)}° / ${(Math.abs(outer.angle) * R2D).toFixed(1)}°</span>
       <span>Kerb-to-kerb Ø (tyres)</span><span>${fmt(s.kerb)}</span>
       <span>Wall-to-wall Ø (body)</span><span>${fmt(s.wall)}</span>
@@ -480,11 +659,14 @@ function fitView() {
 }
 
 function rebuild() {
+  if (P.steerInput === 'Steering wheel') P.steer = swaToSteer(P);
   P.steer = clamp(P.steer, -P.maxSteer, P.maxSteer);
+  if (typeof steerCtl !== 'undefined') steerCtl.updateDisplay();
   PM = metric(P);
   sol = solve(PM);
   buildCar(PM, sol);
   buildGuides(PM, sol);
+  buildAvm(PM, sol);
   updateHud(PM, sol);
   updateGround();
   animS = clamp(animS, Math.min(0, -sMax), sMax);
@@ -702,12 +884,12 @@ document.getElementById('dlCpp').onclick = () => {
 const gui = new GUI({ title: 'Parameters' });
 gui.add(P, 'preset', Object.keys(PRESETS)).name('Vehicle preset').onChange(v => {
   Object.assign(P, PRESETS[v]);
+  P.avmWidth = P.bodyWidth;
   steerCtl.min(-P.maxSteer).max(P.maxSteer);
   gui.controllersRecursive().forEach(c => c.updateDisplay());
   animS = 0; rebuild(); fitView();
 });
 gui.add({ exportCpp: openExport }, 'exportCpp').name('⬇ Export C++ code');
-
 const fS = gui.addFolder('Steering');
 const steerCtl = fS.add(P, 'steer', -P.maxSteer, P.maxSteer, 0.1).name('Steer δ (° −left / +right)').onChange(rebuild);
 fS.add(P, 'maxSteer', 5, 70, 0.5).name('Max steer lock (°)').onChange(v => {
@@ -716,6 +898,41 @@ fS.add(P, 'maxSteer', 5, 70, 0.5).name('Max steer lock (°)').onChange(v => {
 fS.add(P, 'ackermann', -50, 150, 1).name('Ackermann %').onChange(rebuild);
 fS.add(P, 'rearSteerRatio', -1, 1, 0.01).name('Rear steer ratio').onChange(rebuild);
 fS.add(P, 'steerRatio', 1, 30, 0.5).name('Steering ratio (:1)').onChange(rebuild);
+
+fS.add(P, 'steerInput', ['Road wheel δ', 'Steering wheel']).name('Steer input').onChange(() => { syncSteerInput(); rebuild(); });
+const swaCtls = [
+  fS.add(P, 'swa', -1200, 1200, 0.1).name('Steering wheel angle (°)').onChange(rebuild),
+  fS.add(P, 'swaSign', ['+ = right', '+ = left (ISO 8855)']).name('SWA sign').onChange(rebuild),
+  fS.add(P, 'swaTable').name('SWA→δ table (°:°, …)').onFinishChange(rebuild),
+];
+function syncSteerInput() {
+  const on = P.steerInput === 'Steering wheel';
+  swaCtls.forEach(c => c.show(on));
+  steerCtl.enable(!on);
+}
+const fCal = fS.addFolder('Calibrate from lock data');
+fCal.add(P, 'lockSwa', 1, 1500, 0.1).name('SWA at lock (°)');
+fCal.add(P, 'lockInner', 1, 70, 0.001).name('Inner wheel at lock (°)');
+fCal.add(P, 'lockOuter', 1, 70, 0.001).name('Outer wheel at lock (°)');
+fCal.add({ cal: calibrateLock }, 'cal').name('Fit Ackermann % + lock');
+fCal.close();
+
+const fAV = gui.addFolder('AVM guidelines (mm)');
+fAV.add(P, 'avm').name('Show AVM guidelines').onChange(rebuild);
+fAV.add(P, 'avmDir', ['Forward', 'Backward', 'Both']).name('Direction').onChange(rebuild);
+fAV.add(P, 'avmWidth', 50, 3500, 1).name('Vehicle width').onChange(rebuild);
+fAV.add(P, 'showTube').name('Driving tube').onChange(rebuild);
+fAV.add(P, 'tubeShape', ['From wheels', 'Swept envelope', 'Bumper corners']).name('Tube lines from').onChange(rebuild);
+fAV.add(P, 'tubeMargin', 0, 1000, 1).name('Tube margin (each side)').onChange(rebuild);
+fAV.add(P, 'tubeLength', 100, 20000, 10).name('Tube length').onChange(rebuild);
+fAV.add(P, 'tubeThickness', 1, 500, 1).name('Tube thickness').onChange(rebuild);
+fAV.add(P, 'showStatic').name('Static guidelines').onChange(rebuild);
+fAV.add(P, 'staticMargin', 0, 1000, 1).name('Static margin (each side)').onChange(rebuild);
+fAV.add(P, 'staticLength', 100, 10000, 10).name('Static length').onChange(rebuild);
+fAV.add(P, 'staticMarks').name('Distance marks (mm, …)').onFinishChange(rebuild);
+fAV.add(P, 'staticThickness', 1, 300, 1).name('Static thickness').onChange(rebuild);
+fAV.add(P, 'markerLength', 0, 1000, 1).name('Marker length').onChange(rebuild);
+fAV.close();
 
 const fV = gui.addFolder('Vehicle (mm)');
 fV.add(P, 'wheelbase', 100, 10000, 1).name('Wheelbase (mm)').onChange(rebuild);
@@ -779,7 +996,11 @@ orbit.enabled = false;
 
 addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && P.steerInput === 'Steering wheel') {
+    const toRight = e.key === 'ArrowRight', isoLeft = P.swaSign.startsWith('+ = left');
+    P.swa = clamp(P.swa + ((toRight !== isoLeft) ? 10 : -10), -1200, 1200);
+    swaCtls[0].updateDisplay(); rebuild(); e.preventDefault();
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
     P.steer = clamp(P.steer + (e.key === 'ArrowRight' ? 1 : -1), -P.maxSteer, P.maxSteer);
     steerCtl.updateDisplay(); rebuild(); e.preventDefault();
   } else if (e.key === ' ') { P.playing = !P.playing; playCtl.updateDisplay(); e.preventDefault(); }
@@ -796,8 +1017,11 @@ addEventListener('resize', () => {
 // ---------- loop ----------
 const clock = new THREE.Clock();
 if (P.view === '3D') { camera = persp; orbit.enabled = true; }
+syncSteerInput();
+if (P.avm) fAV.open();
 if (HASH.get('gui') === 'closed') gui.close();
 rebuild(); fitView();
+if (HASH.get('calibrate') === '1') calibrateLock();
 if (HASH.get('export') === '1') openExport();
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
