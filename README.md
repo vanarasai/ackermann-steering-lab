@@ -2,7 +2,7 @@
 
 An interactive Three.js tool for exploring Ackermann steering geometry. It draws the path of all four wheels, the turn centre and the swept envelope of the vehicle, and exports the tuned geometry as a header-only C++ file.
 
-Everything runs in one HTML file — no build step.
+Everything runs in one HTML file — no build step. There is also a **[Blender add-on](#blender-add-on)** with the same geometry, guidelines and C++ export.
 
 ![Top view: tyre tracks for all four wheels, lines to the turn centre and the swept envelope](docs/screenshots/hero-top-view.png)
 
@@ -54,9 +54,44 @@ ackermann-steering.html#preset=SUV&steer=-28&ackermann=80&view=3D
 
 Keys match the parameter names in the source (`steer`, `maxSteer`, `ackermann`, `rearSteerRatio`, `wheelbase`, `trackFront`, … all lengths in mm). Extras: `gui=closed`, `hud=closed`, `export=1`.
 
+## Blender add-on
+
+The same tool as a Blender add-on: it builds the vehicle and every guideline as real Blender objects, so you can render them, animate the drive or use them as layout guides.
+
+![Blender add-on: sidebar panel with steering, guideline toggles and live results](docs/screenshots/blender-addon-ui.png)
+
+| Eevee render, top camera | Eevee render, SUV turning left |
+|---|---|
+| ![Top-view render of the sedan at 30° right steer](docs/screenshots/blender-render-top.jpg) | ![Perspective render of an SUV at 28° left steer](docs/screenshots/blender-render-3d.jpg) |
+
+**Install (Blender 4.2 or newer):** download [`blender/ackermann_steering_lab-1.0.0.zip`](blender/ackermann_steering_lab-1.0.0.zip), then in Blender go to *Edit › Preferences › Get Extensions › ⌄ (top right) › Install from Disk…* and pick the zip. You can also drag the zip into the Blender window.
+
+**Blender 3.6 – 4.1:** zip the `blender/ackermann_steering_lab` folder itself and use *Preferences › Add-ons › Install…*.
+
+**Use it:** in the 3D Viewport press **N**, open the **Ackermann** tab and click **Build / Rebuild**. Everything goes into an `Ackermann Steering Lab` collection.
+
+- **Steering** — steer angle (− left / + right), max lock, Ackermann %, rear steer ratio, steering ratio.
+- **Vehicle (mm)** — presets (Sedan, Compact hatch, SUV, City bus, Small robot) or your own dimensions.
+- **Guidelines** — show or hide each wheel by turn side (inner/outer) or by position (FL/FR/RL/RR); toggle tyre tracks, centre lines, radius lines, axle lines, body traces, swept envelope, labels and ground; body as wire, solid or hidden.
+- **Results** — turn radius, turn centre, steering-wheel angle, kerb-to-kerb and wall-to-wall circles, swept width, off-tracking and a per-wheel angle table, in mm.
+- **Animation & Camera** — *Drive on timeline* moves the car along its path as you play or scrub. *Bake Keyframes* writes the motion to keyframes so the animation plays without the add-on, for example after FBX or glTF export. *Top-view Camera* adds an orthographic camera framed on the guidelines. Keyframing the steer angle also works: the guidelines follow it during playback.
+- **Export C++** — save `ackermann_steering.hpp`, copy it to the clipboard or open it in Blender's Text Editor. It is the same header the web page exports.
+
+### Export to Godot or Unity
+
+1. Set the scene frame range, tick **Drive on timeline**, then click **Bake Keyframes**. The car body and all four wheels are keyed on one NLA track named **Drive**.
+2. Export:
+   - **Godot** — *File › Export › glTF 2.0 (.glb)*. Under *Animation*, set **Mode = NLA Tracks**. You get one `Drive` animation in the imported `AnimationPlayer`.
+   - **Unity** — *File › Export › FBX*. Under *Bake Animation*, untick **NLA Strips** and **All Actions**. You get one take with the body and wheel motion.
+3. To export only the car, untick the `ASL Guides` collection or use *Limit to › Selected Objects*. Keep the guides if you want them as on-ground path markings; curves and labels are exported as meshes.
+
+The steer angle is a fixed pose of the wheel pivots (`ASL_Steer_*`). The bake does not animate the steer angle itself. In the engine, drive those pivots from your own code, or use `computeSteering()` from the exported C++ header.
+
+Units: the panel uses mm, and the scene is built in metres (1 Blender unit = 1 m). Tip: in Solid shading, set *Lighting* to **Flat** and *Color* to **Material** to get the clearest guideline colours.
+
 ## C++ export
 
-The **⬇ Export C++ code** button produces a header-only, C++11 file containing:
+The **⬇ Export C++ code** button (or **Export C++** in the Blender add-on) produces a header-only, C++11 file containing:
 
 - `kVehicle` — your current parameters (mm, degrees)
 - `computeSteering(steer_deg)` — per-wheel steer angles, ideal angles, path radii, inner/outer flags, turn centre, turn radius, steering-wheel angle, turning circles and swept width
