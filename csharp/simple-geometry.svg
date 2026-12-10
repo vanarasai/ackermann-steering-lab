@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="400" viewBox="0 0 680 400" font-family="Helvetica, Arial, sans-serif" font-size="12">
+  <title>Turn geometry used by SimpleWheelTrajectories</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="680" height="400" fill="#ffffff"/>
+  <path d="M 520 300 A 410 410 0 0 0 330 -55" fill="none" stroke="#B4B2A9" stroke-width="1" stroke-dasharray="4 4"/>
+  <path d="M 400 300 A 290 290 0 0 0 250 52" fill="none" stroke="#B4B2A9" stroke-width="1" stroke-dasharray="4 4"/>
+  <path d="M 400 150 A 326.5 326.5 0 0 0 263.3 11.7" fill="none" stroke="#D85A30" stroke-width="1.8"/>
+  <path d="M 520 150 A 436.6 436.6 0 0 0 434.4 7.9" fill="none" stroke="#D85A30" stroke-width="1.8"/>
+  <rect x="390" y="110" width="140" height="230" rx="10" fill="none" stroke="#9aa5b1" stroke-width="1"/>
+  <line x1="400" y1="300" x2="520" y2="300" stroke="#888780" stroke-width="1.5"/>
+  <line x1="400" y1="150" x2="520" y2="150" stroke="#888780" stroke-width="1.5"/>
+  <line x1="460" y1="150" x2="460" y2="300" stroke="#888780" stroke-width="1.5"/>
+  <line x1="110" y1="300" x2="400" y2="300" stroke="#7F77DD" stroke-width="1" stroke-dasharray="5 4"/>
+  <line x1="110" y1="300" x2="400" y2="150" stroke="#7F77DD" stroke-width="1" stroke-dasharray="5 4"/>
+  <line x1="110" y1="300" x2="520" y2="150" stroke="#7F77DD" stroke-width="1" stroke-dasharray="5 4"/>
+  <rect x="394" y="284" width="12" height="32" rx="2" fill="#888780"/>
+  <rect x="514" y="284" width="12" height="32" rx="2" fill="#888780"/>
+  <rect x="394" y="134" width="12" height="32" rx="2" fill="#D85A30" transform="rotate(-27.4 400 150)"/>
+  <rect x="514" y="134" width="12" height="32" rx="2" fill="#D85A30" transform="rotate(-20.1 520 150)"/>
+  <circle cx="110" cy="300" r="6" fill="#534AB7"/>
+  <text x="110" y="326" text-anchor="middle" fill="#52606d">Turn centre (cx, 0)</text>
+  <line x1="560" y1="300" x2="560" y2="150" stroke="#52606d" stroke-width="0.8" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="572" y="229" fill="#52606d">Wheelbase L</text>
+  <line x1="110" y1="356" x2="460" y2="356" stroke="#52606d" stroke-width="0.8" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="285" y="376" text-anchor="middle" fill="#52606d">cx = L / tan(δ)</text>
+  <path d="M 152 285 A 45 45 0 0 0 125 258" fill="none" stroke="#7F77DD" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="20" y="60" fill="#52606d">Wheels rotate about the</text>
+  <text x="20" y="76" fill="#52606d">turn centre (purple dot)</text>
+  <text x="560" y="120" fill="#52606d">Front wheels point</text>
+  <text x="560" y="136" fill="#52606d">square to their line</text>
+  <text x="400" y="96" text-anchor="middle" fill="#52606d">x = right, y = forward</text>
+  <line x1="520" y1="362" x2="548" y2="362" stroke="#D85A30" stroke-width="1.8"/>
+  <text x="556" y="366" fill="#52606d">Front wheel paths</text>
+  <line x1="520" y1="382" x2="548" y2="382" stroke="#B4B2A9" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="556" y="386" fill="#52606d">Rear wheel paths</text>
+</svg>
