@@ -18,6 +18,7 @@ if (engine.Update())              // true only when something changed
 |---|---|
 | `AckermannGuidelines.cs` | The algorithm: parameters, solver, AVM driving tube / static guidelines, triangulation, and `TrajectoryGuidelines` for your own wheel trajectories |
 | `Example_CustomEngine.cs` | How to feed it into your own render loop (triangles or polylines) |
+| `Example_RawValues.cs` | Values only, no mesh: draw the polylines / points / angles with your own code |
 | `AckermannRuntimeExample.cs` | Same thing as a runtime-only Unity script (compiled only inside Unity) |
 
 ## Pipeline (what `Update()` does)
@@ -54,6 +55,17 @@ What it does:
 3. Outer line = path of the body point beside the outer front wheel, inner line = path of the body point beside the inner rear wheel, both at `VehicleWidth/2 + Margin` (straight: both from the bumper line). Each line follows its own path and is pushed sideways smoothly (in proportion to how much it has turned) so it ends exactly at its final bumper corner — the tube end is always `VehicleWidth + 2·Margin` wide.
 
 Fed with the built-in model's own wheel paths it reproduces the built-in tube (start points exact, end points within 0.02 mm, whole line within about 6 mm across −38°…+38°, forward and reverse).
+
+## Values only (no mesh)
+
+Set `engine.BuildMesh = false` and read plain values after `engine.Update()` (all mm, vehicle frame):
+
+- `engine.Tubes`: per direction, `Outer` / `Inner` polylines and the end line `EndA`–`EndB`
+- `engine.Items`: everything with its style (`Kind`, `Points`, `Points2` for tyre-track bands, `WidthMm`, `Color`, `Dashed`/`DashMm`/`GapMm`, `Centre`/`RadiusMm` for the turn centre), already in draw order
+- `engine.Solution`: δ, per-wheel angles, turn centre, turning radius
+- Your own trajectories: `TrajectoryGuidelines.BuildTube(fl, fr, rl, rr, settings)` returns just the tube lines
+
+See `Example_RawValues.cs`.
 
 ## Output
 
