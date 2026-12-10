@@ -19,6 +19,7 @@ if (engine.Update())              // true only when something changed
 | `AckermannGuidelines.cs` | The algorithm: parameters, solver, AVM driving tube / static guidelines, triangulation, and `TrajectoryGuidelines` for your own wheel trajectories |
 | `Example_CustomEngine.cs` | How to feed it into your own render loop (triangles or polylines) |
 | `Example_RawValues.cs` | Values only, no mesh: draw the polylines / points / angles with your own code |
+| `SimpleWheelTrajectories.cs` | **Minimal standalone version** (~100 lines, no other file needed): parameters as plain variables and one `Generate(steeringWheelAngle)` that fills X/Y arrays for the four wheel trajectories |
 | `AckermannRuntimeExample.cs` | Same thing as a runtime-only Unity script (compiled only inside Unity) |
 
 ## Pipeline (what `Update()` does)
